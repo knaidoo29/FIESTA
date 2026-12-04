@@ -237,3 +237,34 @@ def test_mpi_dfdz_matches_serial_derivative_periodic():
     assert result.shape == expected.shape
     assert np.all(np.isfinite(result))
     assert np.allclose(result, expected, atol=1e-8, rtol=1e-6)
+
+
+# Grids small enough that some ranks hold a single x-plane: npoints equal to
+# the number of ranks gives every rank one plane, and size + 1 and
+# 2 * size - 1 give a mix of one and two. A rank with one plane can't read the spacing off its own grid,
+# and without periodic boundaries the edge ranks need two planes beyond the
+# boundary point, so both used to fail on that rank and leave the others
+# waiting.
+@pytest.mark.parametrize("extra", ["none", "one", "size - 1"])
+@pytest.mark.parametrize("periodic", [True, False])
+@pytest.mark.parametrize("ndim", [1, 3])
+def test_mpi_dfdx_with_single_plane_slabs_matches_serial(ndim, periodic, extra):
+    mpi = MPI()
+    npoints = max(3, mpi.size + {"none": 0, "one": 1, "size - 1": mpi.size - 1}[extra])
+    _, xgrid = shift.cart.mpi_grid1D(1.0, npoints, mpi, origin=0.0)
+    other = np.linspace(0.0, 1.0, 4)
+    shape = (len(xgrid),) + (len(other),) * (ndim - 1)
+
+    def field(x):
+        f = np.sin(2.0 * np.pi * x) + x ** 2
+        return np.broadcast_to(f.reshape((-1,) + (1,) * (ndim - 1)), (len(x),) + shape[1:]).copy()
+
+    result_local = mpi_dfdx(xgrid, field(xgrid), mpi, periodic=periodic)
+    assert result_local.shape == shape
+    assert np.all(np.isfinite(result_local))
+
+    x_global = collect_arrays(mpi, xgrid)
+    result_global = collect_arrays(mpi, result_local)
+    if mpi.rank == 0:
+        expected = dfdx(x_global, field(x_global), periodic=periodic)
+        assert np.allclose(result_global, expected, atol=1e-12, rtol=1e-12)

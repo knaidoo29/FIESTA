@@ -1,4 +1,4 @@
 version=1
 release=1
-patch=5
-vstr="1.1.5"
+patch=6
+vstr="1.1.6"

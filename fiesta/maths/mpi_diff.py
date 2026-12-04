@@ -28,40 +28,62 @@ def mpi_dfdx(
     """
     if MPI.size == 1:
         return diff.dfdx(xgrid, f, periodic=periodic)
+
+    def send_up(plane):
+        # Receive the plane sent by the rank below (rank 0 receives from the
+        # last rank).
+        return np.reshape(MPI.Send_up(plane), np.shape(plane))
+
+    def send_down(plane):
+        # Receive the plane sent by the rank above (the last rank receives
+        # from rank 0).
+        return np.reshape(MPI.Send_down(plane), np.shape(plane))
+
+    # Grid spacing. A rank holding a single x-plane can't read it off its own
+    # grid, so every rank also measures the gap to the first plane of the rank
+    # above, and all ranks agree on the smallest. Ranks with two or more planes
+    # keep using their own spacing, as before.
+    x_above = send_down(np.array([xgrid[0]]))
+    if MPI.rank < MPI.size - 1:
+        gaps = np.array([x_above[0] - xgrid[-1]])
     else:
-        dx = xgrid[1] - xgrid[0]
-        _xgrid = np.zeros(len(xgrid) + 2)
-        _xgrid[1:-1] = xgrid
-        _xgrid[0] = xgrid[0] - dx
-        _xgrid[-1] = xgrid[-1] + dx
-        shape = np.array(np.shape(f))
-        shape[0] += 2
-        _f = np.zeros(shape)
-        _f[1:-1] = f
-        if f.ndim == 1:
-            _f[0] = MPI.Send_up(f[-1])[0]
-            _f[-1] = MPI.Send_down(f[0])[0]
-        else:
-            _f[0] = MPI.Send_up(f[-1])
-            _f[-1] = MPI.Send_down(f[0])
-        if periodic is False:
-            if MPI.rank == 0:
-                _xgrid = _xgrid[1:]
-                _f = _f[1:]
-            elif MPI.rank == MPI.size - 1:
-                _xgrid = _xgrid[:-1]
-                _f = _f[:-1]
-        dfdx = diff.dfdx(_xgrid, _f, periodic=False)
-        if periodic is True:
-            dfdx = dfdx[1:-1]
-        else:
-            if MPI.rank == 0:
-                dfdx = dfdx[:-1]
-            elif MPI.rank == MPI.size - 1:
-                dfdx = dfdx[1:]
-            else:
-                dfdx = dfdx[1:-1]
-        return dfdx
+        # The rank above the last one is rank 0, across the boundary.
+        gaps = np.diff(xgrid[:2])
+    dx_all = MPI.Min(gaps)
+    dx = xgrid[1] - xgrid[0] if len(xgrid) > 1 else dx_all
+
+    # One ghost plane on each side: the last plane of the rank below and the
+    # first plane of the rank above. Central differences need nothing more.
+    below = send_up(f[-1])
+    above = send_down(f[0])
+    _f = np.concatenate([below[np.newaxis], f, above[np.newaxis]])
+
+    if periodic is True:
+        nghost = 1
+    else:
+        # Without periodic boundaries the first and last points of the whole
+        # grid use a one-sided three-point formula, which needs two planes
+        # beyond the edge point. A rank holding a single plane has only one of
+        # its own, so exchange a second ghost plane: the plane before the last
+        # one of the rank below, and the plane after the first one of the rank
+        # above (each taken from that rank's own padded array, so it is right
+        # even if that rank also holds a single plane).
+        below2 = send_up(_f[-3])
+        above2 = send_down(_f[2])
+        _f = np.concatenate([below2[np.newaxis], _f, above2[np.newaxis]])
+        nghost = 2
+    n = len(xgrid)
+    _xgrid = xgrid[0] + dx*np.arange(-nghost, n + nghost)
+
+    if periodic is False and MPI.rank == 0:
+        # The planes below rank 0 belong to the far side of the box: drop them.
+        _xgrid, _f = _xgrid[nghost:], _f[nghost:]
+        return diff.dfdx(_xgrid, _f, periodic=False)[:n]
+    if periodic is False and MPI.rank == MPI.size - 1:
+        # Likewise the planes above the last rank.
+        _xgrid, _f = _xgrid[:-nghost], _f[:-nghost]
+        return diff.dfdx(_xgrid, _f, periodic=False)[-n:]
+    return diff.dfdx(_xgrid, _f, periodic=False)[nghost:nghost + n]
 
 
 # TODO: MPI is kept in mpi_dfdy and mpi_dfdz to mirror mpi_dfdz, but is not used in those functions, should we removed it?

@@ -10,6 +10,21 @@ from . import part2grid_pcs
 
 from .. import coords
 
+
+def _validate_pcs_slabs(method, ngrid, MPI):
+    if method == "PCS":
+        nxgrid = ngrid if np.isscalar(ngrid) else ngrid[0]
+        starts, stops = MPI.split(nxgrid)
+        # Check all slabs on every rank before redistribution or halo exchange.
+        # A local-only error could leave neighbouring ranks waiting for messages.
+        if np.any(stops - starts < 2):
+            raise ValueError(
+                "PCS requires at least two x-grid cells per MPI rank for "
+                "its two-layer halo exchange. Increase ngrid[0] (or scalar "
+                "ngrid) or reduce the number of MPI ranks."
+            )
+
+
 def mpi_part2grid2D(
     x: np.ndarray,
     y: np.ndarray,
@@ -78,10 +93,15 @@ def mpi_part2grid2D(
     assignment stencil spans four neighbouring grid cells. NGP requires
     no ghost cells.
 
+    PCS raises ``ValueError`` if any rank owns fewer than two x-grid
+    cells, since halo contributions are exchanged only with immediate
+    neighbours. Increase the x-grid size or use fewer MPI ranks.
+
     Periodicity along the x direction is handled through the MPI halo
     exchange rather than by the local particle-to-grid routine.
     """
     method = method.upper()
+    _validate_pcs_slabs(method, ngrid, MPI)
 
     # Does a particle field exist?
     fexist = f is not None
@@ -387,10 +407,15 @@ def mpi_part2grid3D(
     assignment stencil spans four neighbouring grid cells. NGP requires
     no ghost cells.
 
+    PCS raises ``ValueError`` if any rank owns fewer than two x-grid
+    cells, since halo contributions are exchanged only with immediate
+    neighbours. Increase the x-grid size or use fewer MPI ranks.
+
     Periodicity along the x direction is handled through the MPI halo
     exchange rather than by the local particle-to-grid routine.
     """
     method = method.upper()
+    _validate_pcs_slabs(method, ngrid, MPI)
     
     # Does a particle field exist?
     fexist = f is not None
